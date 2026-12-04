@@ -220,6 +220,31 @@ static ELPH_float factorial(ND_int n)
     {
         return 0.0;  // error
     }
+    /* Ylm/legendre call this for every plane wave with small n (n <= 2*lmax),
+     * so use a table of exact values instead of tgamma */
+    static const double factorial_table[] = {1.0,
+                                             1.0,
+                                             2.0,
+                                             6.0,
+                                             24.0,
+                                             120.0,
+                                             720.0,
+                                             5040.0,
+                                             40320.0,
+                                             362880.0,
+                                             3628800.0,
+                                             39916800.0,
+                                             479001600.0,
+                                             6227020800.0,
+                                             87178291200.0,
+                                             1307674368000.0,
+                                             20922789888000.0};
+    const ND_int ntable =
+        sizeof(factorial_table) / sizeof(factorial_table[0]);
+    if (n < ntable)
+    {
+        return factorial_table[n];
+    }
     return tgamma(n + 1);
 }
 
