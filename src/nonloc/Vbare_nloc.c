@@ -268,6 +268,15 @@ void add_elphNonLocal(struct WFC* wfcs, struct Lattice* lattice,
                sizeof(ELPH_cmplx));  // buffer for beta' and K'*beta'
     CHECK_ALLOC(betaKp);
 
+    /* structure factor phases exp(-/+ i 2pi tau.G) for one atom. They only
+    depend on the atom and G, so they are computed once per atom instead of
+    once per (projector, m). Kept in double complex so that the products below
+    are evaluated in the same precision as before. */
+    double complex* phaseK = malloc(npwK * sizeof(double complex));
+    CHECK_ALLOC(phaseK);
+    double complex* phaseKp = malloc(npwKp * sizeof(double complex));
+    CHECK_ALLOC(phaseKp);
+
     // (natom, 3, nspin, mk, nk+q)
     /* buffer to store elph mat elements in cart coordinates */
     ND_int elph_buffer_len = natom * 3 * nbnds * nbnds * nspin;
@@ -310,6 +319,27 @@ void add_elphNonLocal(struct WFC* wfcs, struct Lattice* lattice,
         const ND_int itype = atom_type[ia];
 
         const ELPH_float* tau = atom_pos + 3 * ia;  // atom_pos[ia,:]
+
+        ELPH_OMP_PAR_FOR
+        for (ND_int ipw = 0; ipw < npwK; ++ipw)
+        {
+            const ELPH_float* GrotPtr = GvecK + 3 * ipw;
+            // tau.G
+            ELPH_float tau_dotG = GrotPtr[0] * tau[0] + GrotPtr[1] * tau[1] +
+                                  GrotPtr[2] * tau[2];
+            phaseK[ipw] = cexp(-I * 2 * ELPH_PI * tau_dotG);
+        }
+
+        ELPH_OMP_PAR_FOR
+        for (ND_int ipw = 0; ipw < npwKp; ++ipw)
+        {
+            const ELPH_float* GrotPtr = GvecKp + 3 * ipw;
+            // tau.G
+            ELPH_float tau_dotG = GrotPtr[0] * tau[0] + GrotPtr[1] * tau[1] +
+                                  GrotPtr[2] * tau[2];
+            phaseKp[ipw] = cexp(I * 2 * ELPH_PI * tau_dotG);
+        }
+
         /* First compute betas for each atom */
 
         ND_int idxK = 0;   // counter for nltimesj*(2*lmax+1) i.e l+m for K
@@ -344,17 +374,11 @@ void add_elphNonLocal(struct WFC* wfcs, struct Lattice* lattice,
                 ELPH_cmplx* betaK2 = betaK_temp + 2 * npwK;
                 ELPH_cmplx* betaK3 = betaK_temp + 3 * npwK;
                 /*** WARNING !! DO NOT PARALLELIZE LOOPS except this !! */
-                // ELPH_OMP_PAR_FOR_SIMD
+                ELPH_OMP_PAR_FOR
                 for (ND_int ipw = 0; ipw < npwK; ++ipw)
                 {
                     ELPH_float* GrotPtr = GvecK + 3 * ipw;
-                    // tau.G
-                    ELPH_float tau_dotG = GrotPtr[0] * tau[0] +
-                                          GrotPtr[1] * tau[1] +
-                                          GrotPtr[2] * tau[2];
-                    betaK0[ipw] = FKtemp[ipw] *
-                                  cexp(-I * 2 * ELPH_PI * tau_dotG) *
-                                  YlmKtemp[ipw];
+                    betaK0[ipw] = FKtemp[ipw] * phaseK[ipw] * YlmKtemp[ipw];
                     betaK1[ipw] = betaK0[ipw] * GrotPtr[0] * Kbsign;
                     betaK2[ipw] = betaK0[ipw] * GrotPtr[1] * Kbsign;
                     betaK3[ipw] = betaK0[ipw] * GrotPtr[2] *
@@ -375,16 +399,11 @@ void add_elphNonLocal(struct WFC* wfcs, struct Lattice* lattice,
                 ELPH_cmplx* betaKp3 = betaKp_temp + 3 * npwKp;
                 //
                 /*** WARNING !! DO NOT PARALLELIZE LOOPS except this !! */
-                // ELPH_OMP_PAR_FOR_SIMD
+                ELPH_OMP_PAR_FOR
                 for (ND_int ipw = 0; ipw < npwKp; ++ipw)
                 {  // K' has -ve sign
                     ELPH_float* GrotPtr = GvecKp + 3 * ipw;
-                    // tau.G
-                    ELPH_float tau_dotG = GrotPtr[0] * tau[0] +
-                                          GrotPtr[1] * tau[1] +
-                                          GrotPtr[2] * tau[2];
-                    betaKp0[ipw] = FKptemp[ipw] *
-                                   cexp(I * 2 * ELPH_PI * tau_dotG) *
+                    betaKp0[ipw] = FKptemp[ipw] * phaseKp[ipw] *
                                    conj(YlmKptemp[ipw]);
                     betaKp1[ipw] = -betaKp0[ipw] * GrotPtr[0] * Kbsign;
                     betaKp2[ipw] = -betaKp0[ipw] * GrotPtr[1] * Kbsign;
@@ -566,6 +585,8 @@ void add_elphNonLocal(struct WFC* wfcs, struct Lattice* lattice,
     free(bandbufferKp);
     free(betaK);
     free(betaKp);
+    free(phaseK);
+    free(phaseKp);
     free(YlmK);
     free(YlmKp);
     free(wfc_K);
