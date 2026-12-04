@@ -7,6 +7,7 @@ This is a routine to perform 3D FFT in parallel
 #include <string.h>
 
 #include "common/error.h"
+#include "common/omp_pragma_def.h"
 #include "elphC.h"
 #include "fft.h"
 
@@ -80,11 +81,13 @@ void invfft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcG,
         bwd_transpose(plan);  // nz_buf has (NGxy,Nz_loc)
 
         // zero out the xy buffer and fill the fft_data buffer
+        ELPH_OMP_PAR_FOR_SIMD
         for (ND_int ixyz = 0; ixyz < fft_buf_size; ++ixyz)
         {
             wfcr_tmp[ixyz] = 0;
         }
 
+        ELPH_OMP_PAR_FOR
         for (ND_int ixy = 0; ixy < plan->nGxy; ++ixy)
         {
             ND_int Gx = plan->Gxy_total[2 * ixy];
@@ -96,7 +99,8 @@ void invfft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcG,
                    sizeof(ELPH_cmplx) * plan->nzloc);
         }
 
-        // c) (ii) FFT along Y
+        // c) (ii) FFT along Y (independent for each x slab)
+        ELPH_OMP_PAR_FOR
         for (ND_int ix = 0; ix < plan->fft_dims[0]; ++ix)
         {
             if (!(plan->gx_inGvecs[ix]))

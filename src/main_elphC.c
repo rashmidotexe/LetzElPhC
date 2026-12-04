@@ -8,13 +8,22 @@
 #include "elph/elph.h"
 #include <mpi.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
+
+#include "fft/fft.h"
 
 int main(int argc, char* argv[])
 {
 #if defined(ELPH_OMP_PARALLEL_BUILD)
     int provided;
     MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
+    // Enable multithreaded FFTW. Plans created after this use the
+    // thread count set with fftw_fun(plan_with_nthreads) (see fft/planner.c)
+    if (!fftw_fun(init_threads)())
+    {
+        fprintf(stderr, "Warning: FFTW thread initialization failed.\n");
+    }
 #else
     MPI_Init(&argc, &argv);
 #endif
@@ -83,6 +92,10 @@ int main(int argc, char* argv[])
     }
 
     free(calc_info);
+
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+    fftw_fun(cleanup_threads)();
+#endif
 
     MPI_Finalize();
 

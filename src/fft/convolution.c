@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "common/error.h"
+#include "common/omp_pragma_def.h"
 #include "elphC.h"
 #include "fft.h"
 
@@ -77,6 +78,8 @@ void fft_convolution3D(struct ELPH_fft_plan* plan, const ND_int nspinor,
         if (nmag == 1)
         {
             const ELPH_cmplx* psi_spinor = psir + ispinor * fft_buf_size;
+            // each iy block writes a disjoint slice of fft_data
+            ELPH_OMP_PAR_FOR
             for (ND_int iy = 0; iy < Ny; ++iy)
             {
                 ND_int iyshift = iy * plan->nzloc;
@@ -105,6 +108,8 @@ void fft_convolution3D(struct ELPH_fft_plan* plan, const ND_int nspinor,
                 dV_r = Vpotr + 2 * fft_buf_size;
             }  // [1,2],[3,4]
 
+            // each iy block writes a disjoint slice of fft_data
+            ELPH_OMP_PAR_FOR
             for (ND_int iy = 0; iy < Ny; ++iy)
             {
                 ND_int iyshift = iy * plan->nzloc;
@@ -130,7 +135,8 @@ void fft_convolution3D(struct ELPH_fft_plan* plan, const ND_int nspinor,
             }
         }
 
-        // a) (ii) FFT along Y
+        // a) (ii) FFT along Y (independent for each x slab)
+        ELPH_OMP_PAR_FOR
         for (ND_int ix = 0; ix < plan->fft_dims[0]; ++ix)
         {
             if (!(plan->gx_inGvecs[ix]))
@@ -145,6 +151,7 @@ void fft_convolution3D(struct ELPH_fft_plan* plan, const ND_int nspinor,
         }
 
         // b) (i) pack the data for transpose
+        ELPH_OMP_PAR_FOR
         for (ND_int ixy = 0; ixy < plan->nGxy; ++ixy)
         {
             ND_int Gx = plan->Gxy_total[2 * ixy];

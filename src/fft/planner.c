@@ -9,6 +9,17 @@
 #include "elphC.h"
 #include "fft.h"
 
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+#include <omp.h>
+/* Threads used inside a single FFTW plan. Plans that are executed from
+ * inside an OpenMP parallel loop must be created with 1 thread. */
+#define ELPH_FFTW_SET_NTHREADS(N) fftw_fun(plan_with_nthreads)(N)
+#define ELPH_FFTW_MAX_THREADS omp_get_max_threads()
+#else
+#define ELPH_FFTW_SET_NTHREADS(N)
+#define ELPH_FFTW_MAX_THREADS 1
+#endif
+
 /*
 Create plan creation function for FFTs
 */
@@ -213,6 +224,9 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
     plan->cplan_x =
         plan->fplan_x + 4 * plan->align_len;  // (naligment plans) for x
 
+    // x and z ffts are single large batched transforms -> threaded plans
+    ELPH_FFTW_SET_NTHREADS(ELPH_FFTW_MAX_THREADS);
+
     // i) create forward plan and bwd plan along X
     for (ND_int i = 0; i < plan->align_len; ++i)
     {
@@ -243,6 +257,9 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
         }
     }
 
+    // y ffts are executed inside an OpenMP loop over x -> serial plans
+    ELPH_FFTW_SET_NTHREADS(1);
+
     // ii) create Y ffts plans
     for (ND_int i = 0; i < plan->align_len; ++i)
     {
@@ -271,6 +288,8 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
         }
     }
 
+    ELPH_FFTW_SET_NTHREADS(ELPH_FFTW_MAX_THREADS);
+
     // iii) create a single z plan.
     // forward plan->
     plan->fplan_z = fftw_fun(plan_many_dft)(
@@ -289,6 +308,9 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
     {
         error_msg("Z backward plan failed");
     }
+
+    // convolution x ffts are executed inside an OpenMP loop -> serial plans
+    ELPH_FFTW_SET_NTHREADS(1);
 
     /*
     Finally create convolution plan for FFT along x
