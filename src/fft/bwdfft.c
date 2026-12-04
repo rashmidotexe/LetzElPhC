@@ -42,7 +42,8 @@ void invfft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcG,
         ELPH_cmplx* wfcG_tmp = wfcG + iset * plan->ngvecs_loc;
         ELPH_cmplx* wfcr_tmp = wfcr + iset * fft_buf_size;
 
-        ND_int igvec = 0;
+        // each (x,y) column reads its own range of gvecs
+        ELPH_OMP_PAR_FOR
         for (ND_int ixy = 0; ixy < plan->nGxyloc; ++ixy)
         {
             ELPH_cmplx* zfft_ptr = plan->nz_buf + ixy * Nz;
@@ -55,6 +56,7 @@ void invfft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcG,
 
             for (ND_int ig = 0; ig < plan->ngxy_z[ixy]; ++ig)
             {
+                ND_int igvec = plan->gxy_z_start[ixy] + ig;
                 ND_int Gz = plan->gvecs[3 * igvec + 2];
                 if (Gz < 0)
                 {
@@ -65,13 +67,7 @@ void invfft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcG,
                 {
                     zfft_ptr[Gz] = conj(zfft_ptr[Gz]);
                 }
-                ++igvec;
             }
-        }
-
-        if (igvec != plan->ngvecs_loc)
-        {
-            error_msg("Gvec mismatch in bwd execute.");
         }
 
         // b) perform invfft along z

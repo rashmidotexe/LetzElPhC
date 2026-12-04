@@ -83,12 +83,14 @@ void fft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcr,
         fftw_fun(execute)(plan->fplan_z);
 
         // d) box to sphere
-        ND_int igvec = 0;
+        // each (x,y) column fills its own range of gvecs
+        ELPH_OMP_PAR_FOR
         for (ND_int ixy = 0; ixy < plan->nGxyloc; ++ixy)
         {
             ELPH_cmplx* zfft_ptr = plan->nz_buf + ixy * Nz;
             for (ND_int ig = 0; ig < plan->ngxy_z[ixy]; ++ig)
             {
+                ND_int igvec = plan->gxy_z_start[ixy] + ig;
                 ND_int Gz = plan->gvecs[3 * igvec + 2];
                 if (Gz < 0)
                 {
@@ -99,12 +101,7 @@ void fft3D(struct ELPH_fft_plan* plan, const ND_int nsets, ELPH_cmplx* wfcr,
                 {
                     wfcG_tmp[igvec] = conj(wfcG_tmp[igvec]);
                 }
-                ++igvec;
             }
-        }
-        if (igvec != plan->ngvecs_loc)
-        {
-            error_msg("Gvec mismatch in fwd execute. ");
         }
     }
 }

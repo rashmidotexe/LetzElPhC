@@ -160,6 +160,18 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
         error_msg("Wrong number of xy components in each cpu");
     }
 
+    plan->gxy_z_start = malloc(sizeof(ND_int) * (nGxyloc + 1));
+    CHECK_ALLOC(plan->gxy_z_start);
+    plan->gxy_z_start[0] = 0;
+    for (ND_int i = 0; i < nGxyloc; ++i)
+    {
+        plan->gxy_z_start[i + 1] = plan->gxy_z_start[i] + plan->ngxy_z[i];
+    }
+    if (plan->gxy_z_start[nGxyloc] != plan->ngvecs_loc)
+    {
+        error_msg("Gvec mismatch in fft planner.");
+    }
+
     // get global plan->gx_inGvecs
     mpi_error = MPI_Allreduce(MPI_IN_PLACE, plan->gx_inGvecs, fft_dims[0],
                               MPI_C_BOOL, MPI_LOR, comm);
@@ -365,4 +377,5 @@ void wfc_destroy_plan(struct ELPH_fft_plan* plan)
     free(plan->comm_bufs);
     free(plan->Gxy_total);
     free(plan->ngxy_z);
+    free(plan->gxy_z_start);
 }

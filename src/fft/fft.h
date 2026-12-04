@@ -45,6 +45,9 @@ struct ELPH_fft_plan
                        // gvecs)
     int* Gxy_total;    // total gxy (nGxy,2) must be in [0,N)
     int* ngxy_z;       // number of z components for each x,y
+    ND_int* gxy_z_start;  // index of the first local gvec of each x,y column
+                          // (prefix sum of ngxy_z), lets the box<->sphere
+                          // loops run in parallel
 
     int* comm_bufs;  // this (4,comm_size), used in alltoallv calls
     /*
