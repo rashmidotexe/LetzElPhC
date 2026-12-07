@@ -8,10 +8,55 @@
 #include "common/dtypes.h"
 #include "common/error.h"
 #include "common/numerical_func.h"
+#include "common/omp_pragma_def.h"
 #include "elphC.h"
 #include "symmetries.h"
 #include "wfc/gsort.h"
 #include "wfc/wfc.h"
+
+/* R*S1*k1 wavefunction of one (spin, band) set: apply SU(S1), the S1
+ * fractional translation, SU(R) and the R fractional translation. Works in
+ * place on wfc (nspinor, npw) */
+static void rotate_RS1k1_set(const ND_int nspinor, const ND_int npw,
+                             const ELPH_cmplx* SU2_S1, const ELPH_float* tau1,
+                             const ELPH_float* kcrys, const ELPH_float* G_S1k1,
+                             const bool tr1, const ELPH_cmplx* SU2_R,
+                             const ELPH_float* tauR, const ELPH_float* Rkcrys,
+                             const ELPH_float* G_RS1k1, const bool tim_revR,
+                             ELPH_cmplx* wfc)
+{
+    // apply SU(S1)
+    su2rotate(nspinor, npw, 1, SU2_S1, wfc);
+    // apply fractional translation and conjugate if symmetry is time
+    // reversal.
+    apply_trans_wfc(tau1, kcrys, nspinor, npw, G_S1k1, wfc, tr1);
+    // note apply_trans_wfc can output conjugate if last parameter is set to
+    // true
+
+    // now apply SU(R)
+    su2rotate(nspinor, npw, 1, SU2_R, wfc);
+    // apply fractional translation and conjugate if symmetry is time
+    // reversal.
+    apply_trans_wfc(tauR, Rkcrys, nspinor, npw, G_RS1k1, wfc, tim_revR);
+}
+
+/* S2*k2 wavefunction of one (spin, band) set after its G vectors have been
+ * mapped onto those of R*S1*k1. Works in place on wfc (nspinor, npw) */
+static void rotate_S2k2_set(const ND_int nspinor, const ND_int npw,
+                            const ELPH_cmplx* SU2_S2, const ELPH_float* tau2,
+                            const ELPH_float* Rkcrys, const ELPH_float* G_RS1k1,
+                            const bool tr2, ELPH_cmplx* wfc)
+{
+    // apply SU(S2) on k2
+    su2rotate(nspinor, npw, 1, SU2_S2, wfc);
+    // conjugate if Sym2 is time reversal
+    // also we need to conjugate for sandwich
+    // SO no conjugation if Sym2 time revesal and conj if not
+    // translate and conjugate(if not time reversal)
+    apply_trans_wfc(tau2, Rkcrys, nspinor, npw, G_RS1k1, wfc, !tr2);
+    // note apply_trans_wfc can output conjugate if last parameter is set to
+    // true
+}
 
 void electronic_reps(const struct WFC* wfcs, const struct Lattice* lattice,
                      const ELPH_float* Rsym_mat, const ELPH_float* tauR,
@@ -298,79 +343,104 @@ void electronic_reps(const struct WFC* wfcs, const struct Lattice* lattice,
     CHECK_ALLOC(Dkmn_rep_tmp);
 
     // Now rearrage the wavefunctin, and compute the sandwitch
-    for (ND_int iset = 0; iset < nsets; ++iset)
+    if (Comm->commK_size == 1)
     {
-        const ELPH_cmplx* wfc_k2_tmp =
-            wfc_k2 + iset * lattice->nspinor * npw_k2_loc;
-        ELPH_cmplx* wfc_S2k2_tmp = wfc_S2k2 + iset * npw_spinor_k1;
-        ELPH_cmplx* wfc_RS1k1_tmp = wfc_RS1k + iset * npw_spinor_k1;
-
-        // copy k1 buffer to wfc_RS1k
-        memcpy(wfc_RS1k1_tmp, wfc_k1 + iset * npw_spinor_k1,
-               sizeof(ELPH_cmplx) * npw_spinor_k1);
-        // apply SU(S1)
-        su2rotate(lattice->nspinor, npw_k1_loc, 1, SU2_S1, wfc_RS1k1_tmp);
-        // apply fractional translation and conjugate if symmetry is time
-        // reversal.
-        apply_trans_wfc(tau1_crys, kcrys, lattice->nspinor, npw_k1_loc, G_S1k1,
-                        wfc_RS1k1_tmp, tr1);
-        // note apply_trans_wfc can output conjugate if last parameter is set to
-        // true
-
-        // now apply SU(R)
-        su2rotate(lattice->nspinor, npw_k1_loc, 1, SU2_R, wfc_RS1k1_tmp);
-        // apply fractional translation and conjugate if symmetry is time
-        // reversal.
-        apply_trans_wfc(tauR_crys, Rkcrys, lattice->nspinor, npw_k1_loc,
-                        G_RS1k1, wfc_RS1k1_tmp, tim_revR);
-        // note apply_trans_wfc can output conjugate if last parameter is set to
-        // true
-
-        // now sort S2K2 wavefunction
-        for (ND_int ispinor = 0; ispinor < lattice->nspinor; ++ispinor)
+        /* With one cpu per k-pool all G vectors are local, so the S2*k2
+        wavefunctions are rearranged in place without MPI and every (spin,
+        band) set is independent */
+        ELPH_OMP_PAR_FOR
+        for (ND_int iset = 0; iset < nsets; ++iset)
         {
-            // gather the wfc on root process
-            mpi_error = MPI_Gatherv(
-                wfc_k2_tmp + ispinor * npw_k2_loc, npw_k2_loc, ELPH_MPI_cmplx,
-                wfc_k2_root, counts2, disp2, ELPH_MPI_cmplx, 0, Comm->commK);
-            MPI_error_msg(mpi_error);
+            const ELPH_cmplx* wfc_k2_tmp =
+                wfc_k2 + iset * lattice->nspinor * npw_k2_loc;
+            ELPH_cmplx* wfc_S2k2_tmp = wfc_S2k2 + iset * npw_spinor_k1;
+            ELPH_cmplx* wfc_RS1k1_tmp = wfc_RS1k + iset * npw_spinor_k1;
 
-            if (Comm->commK_rank == 0)
+            // copy k1 buffer to wfc_RS1k
+            memcpy(wfc_RS1k1_tmp, wfc_k1 + iset * npw_spinor_k1,
+                   sizeof(ELPH_cmplx) * npw_spinor_k1);
+            rotate_RS1k1_set(lattice->nspinor, npw_k1_loc, SU2_S1, tau1_crys,
+                             kcrys, G_S1k1, tr1, SU2_R, tauR_crys, Rkcrys,
+                             G_RS1k1, tim_revR, wfc_RS1k1_tmp);
+
+            for (ND_int ispinor = 0; ispinor < lattice->nspinor; ++ispinor)
             {
-                // rearrange
-                //
-                for (ND_int ig = 0; ig < npw_k1_total; ++ig)
+                const ELPH_cmplx* src = wfc_k2_tmp + ispinor * npw_k2_loc;
+                ELPH_cmplx* dest = wfc_S2k2_tmp + ispinor * npw_k1_loc;
+                for (ND_int ig = 0; ig < npw_k1_loc; ++ig)
                 {
-                    wfc_k2_sort_root[ig] = 0;
+                    dest[ig] = 0;
                 }
-                for (ND_int ii = 0; ii < npw_k2_total; ++ii)
+                for (ND_int ii = 0; ii < npw_k2_loc; ++ii)
                 {
                     ND_int idx_tmp = idx_arr[ii];
                     if (idx_tmp < 0)
                     {
                         continue;  // set the missing ones to 0
                     }
-                    wfc_k2_sort_root[idx_tmp] = wfc_k2_root[ii];
+                    dest[idx_tmp] = src[ii];
                 }
             }
-            // scatter back the wfc to each process
-            mpi_error =
-                MPI_Scatterv(wfc_k2_sort_root, counts, disp, ELPH_MPI_cmplx,
-                             wfc_S2k2_tmp + ispinor * npw_k1_loc, npw_k1_loc,
-                             ELPH_MPI_cmplx, 0, Comm->commK);
-            MPI_error_msg(mpi_error);
-        }
 
-        // apply SU(S2) on k2
-        su2rotate(lattice->nspinor, npw_k1_loc, 1, SU2_S2, wfc_S2k2_tmp);
-        // conjugate if Sym2 is time reversal
-        // also we need to conjugate for sandwich
-        // SO no conjugation if Sym2 time revesal and conj if not
-        // translate and conjugate(if not time reversal)
-        apply_trans_wfc(tau2_crys, Rkcrys, lattice->nspinor, npw_k1_loc,
-                        G_RS1k1, wfc_S2k2_tmp, !tr2);
-        // note apply_trans_wfc can output conjugate if last parameter is set to
-        // true
+            rotate_S2k2_set(lattice->nspinor, npw_k1_loc, SU2_S2, tau2_crys,
+                            Rkcrys, G_RS1k1, tr2, wfc_S2k2_tmp);
+        }
+    }
+    else
+    {
+        for (ND_int iset = 0; iset < nsets; ++iset)
+        {
+            const ELPH_cmplx* wfc_k2_tmp =
+                wfc_k2 + iset * lattice->nspinor * npw_k2_loc;
+            ELPH_cmplx* wfc_S2k2_tmp = wfc_S2k2 + iset * npw_spinor_k1;
+            ELPH_cmplx* wfc_RS1k1_tmp = wfc_RS1k + iset * npw_spinor_k1;
+
+            // copy k1 buffer to wfc_RS1k
+            memcpy(wfc_RS1k1_tmp, wfc_k1 + iset * npw_spinor_k1,
+                   sizeof(ELPH_cmplx) * npw_spinor_k1);
+            rotate_RS1k1_set(lattice->nspinor, npw_k1_loc, SU2_S1, tau1_crys,
+                             kcrys, G_S1k1, tr1, SU2_R, tauR_crys, Rkcrys,
+                             G_RS1k1, tim_revR, wfc_RS1k1_tmp);
+
+            // now sort S2K2 wavefunction
+            for (ND_int ispinor = 0; ispinor < lattice->nspinor; ++ispinor)
+            {
+                // gather the wfc on root process
+                mpi_error = MPI_Gatherv(wfc_k2_tmp + ispinor * npw_k2_loc,
+                                        npw_k2_loc, ELPH_MPI_cmplx, wfc_k2_root,
+                                        counts2, disp2, ELPH_MPI_cmplx, 0,
+                                        Comm->commK);
+                MPI_error_msg(mpi_error);
+
+                if (Comm->commK_rank == 0)
+                {
+                    // rearrange
+                    //
+                    for (ND_int ig = 0; ig < npw_k1_total; ++ig)
+                    {
+                        wfc_k2_sort_root[ig] = 0;
+                    }
+                    for (ND_int ii = 0; ii < npw_k2_total; ++ii)
+                    {
+                        ND_int idx_tmp = idx_arr[ii];
+                        if (idx_tmp < 0)
+                        {
+                            continue;  // set the missing ones to 0
+                        }
+                        wfc_k2_sort_root[idx_tmp] = wfc_k2_root[ii];
+                    }
+                }
+                // scatter back the wfc to each process
+                mpi_error = MPI_Scatterv(
+                    wfc_k2_sort_root, counts, disp, ELPH_MPI_cmplx,
+                    wfc_S2k2_tmp + ispinor * npw_k1_loc, npw_k1_loc,
+                    ELPH_MPI_cmplx, 0, Comm->commK);
+                MPI_error_msg(mpi_error);
+            }
+
+            rotate_S2k2_set(lattice->nspinor, npw_k1_loc, SU2_S2, tau2_crys,
+                            Rkcrys, G_RS1k1, tr2, wfc_S2k2_tmp);
+        }
     }
 
     // compute the sandwitch
