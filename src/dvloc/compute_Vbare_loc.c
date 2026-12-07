@@ -36,13 +36,55 @@ static int band_fft_nthreads(const struct ELPH_MPI_Comms* Comm,
     return 1;
 }
 
-static inline int band_fft_thread_id(void)
+/* rotate one (spin, band) set of the Sk wave function and FFT it to real
+ * space */
+static void Sk_set_to_rspace(struct ELPH_fft_plan* fft_plan, const ND_int iset,
+                             const ND_int nspinor, const ND_int npwk,
+                             const ND_int nfft_loc, const ELPH_cmplx* su2k,
+                             const ELPH_float* tauk_crys,
+                             const ELPH_float* kvecSk,
+                             const ELPH_float* gvecs_float, const bool timerevk,
+                             ELPH_cmplx* wfcSk, ELPH_cmplx* wfcSk_r)
 {
-#if defined(ELPH_OMP_PARALLEL_BUILD)
-    return omp_get_thread_num();
-#else
-    return 0;
-#endif
+    // rotate spinor wfc
+    ELPH_cmplx* wfcSk_tmp = wfcSk + iset * nspinor * npwk;
+    su2rotate(nspinor, npwk, 1, su2k, wfcSk_tmp);
+
+    // apply fractional translation
+    apply_trans_wfc(tauk_crys, kvecSk, nspinor, npwk, gvecs_float, wfcSk_tmp,
+                    false);
+
+    ELPH_cmplx* wfcSkr_tmp = wfcSk_r + iset * nspinor * nfft_loc;
+
+    // conjugate (only incase of timerevk is true) and then perform inverse
+    // FFT.
+    invfft3D(fft_plan, nspinor, wfcSk_tmp, wfcSkr_tmp, timerevk);
+    // Note that incase of time reversal symmetry,
+    // inverse fft of the conjugate of input is performed.
+    // Inputs are never altered in invfft3D function !
+}
+
+/* compute FFT(dV(r)*psi(r)) for one (spin, band) set. Each set writes its own
+ * slice of dVpsiG */
+static void dVpsi_set(struct ELPH_fft_plan* fft_plan, const ND_int isb,
+                      const ND_int nbnds, const ND_int nspinor,
+                      const ND_int nmag, const ND_int nfft_loc,
+                      const ND_int npwkq, const ELPH_cmplx* wfcSk_r,
+                      const ELPH_cmplx* dv_nu, ELPH_cmplx* dVpsiG)
+{
+    const ND_int is = isb / nbnds;
+    const ND_int ibnd = isb % nbnds;
+
+    const ELPH_cmplx* psi_r_spin = wfcSk_r + is * nbnds * nspinor * nfft_loc;
+    const ELPH_cmplx* dV_r = dv_nu + nfft_loc * is;
+    // only in nspin = 2 case, nmag represent nspin dimension
+
+    ELPH_cmplx* dV_psiG_ptr =
+        dVpsiG + is * nbnds * nspinor * npwkq + ibnd * nspinor * npwkq;
+
+    fft_convolution3D(fft_plan, nspinor, nmag, dV_r,
+                      psi_r_spin + ibnd * nspinor * nfft_loc, dV_psiG_ptr,
+                      false);
 }
 
 static void band_fft_plans_create(struct ELPH_fft_plan* plans, const int nplans,
@@ -284,30 +326,30 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
         gvecs_float_tmp[ipw] = gvecSGk[ipw];
     }
 
-    /* FFT Sk wave function to get it in real space */
+    /* FFT Sk wave function to get it in real space.
+     * With several plans, each OpenMP thread transforms whole bands with its
+     * own plan. With one plan, run the plain loop: the OpenMP loops inside the
+     * FFT routines then form the only parallel region (no nested teams). */
 #if defined(ELPH_OMP_PARALLEL_BUILD)
-#pragma omp parallel for num_threads(nfft_plans) schedule(dynamic)
-#endif
-    for (ND_int iset = 0; iset < (nspin * nbnds); ++iset)
+    if (nfft_plans > 1)
     {
-        struct ELPH_fft_plan* fft_plan_t =
-            fft_plans + (nfft_plans > 1 ? band_fft_thread_id() : 0);
-        // rotate spinor wfc
-        ELPH_cmplx* wfcSk_tmp = wfcSk + iset * nspinor * npwk;
-        su2rotate(nspinor, npwk, 1, su2k, wfcSk_tmp);
-
-        // apply fractional translation
-        apply_trans_wfc(tauk_crys, kvecSk, nspinor, npwk, gvecs_float_tmp,
-                        wfcSk_tmp, false);
-
-        ELPH_cmplx* wfcSkr_tmp = wfcSk_r + iset * nspinor * nfft_loc;
-
-        // conjugate (only incase of timerevk is true) and then perform inverse
-        // FFT.
-        invfft3D(fft_plan_t, nspinor, wfcSk_tmp, wfcSkr_tmp, timerevk);
-        // Note that incase of time reversal symmetry,
-        // inverse fft of the conjugate of input is performed.
-        // Inputs are never altered in invfft3D function !
+#pragma omp parallel for num_threads(nfft_plans) schedule(dynamic)
+        for (ND_int iset = 0; iset < (nspin * nbnds); ++iset)
+        {
+            Sk_set_to_rspace(fft_plans + omp_get_thread_num(), iset, nspinor,
+                             npwk, nfft_loc, su2k, tauk_crys, kvecSk,
+                             gvecs_float_tmp, timerevk, wfcSk, wfcSk_r);
+        }
+    }
+    else
+#endif
+    {
+        for (ND_int iset = 0; iset < (nspin * nbnds); ++iset)
+        {
+            Sk_set_to_rspace(fft_plans, iset, nspinor, npwk, nfft_loc, su2k,
+                             tauk_crys, kvecSk, gvecs_float_tmp, timerevk,
+                             wfcSk, wfcSk_r);
+        }
     }
 
     // free some buffers
@@ -361,28 +403,26 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
         ELPH_cmplx* dv_nu = dVlocr + nmag * nfft_loc * iv;
         // (nmodes, nmag, nfft_loc)
 
-        /* compute the convolution FFT(dV(r)*psi(r)) for all spins and bands.
-        Each (spin, band) writes its own slice of dVpsiG */
+        /* compute the convolution FFT(dV(r)*psi(r)) for all spins and bands
+         * (threading as for the Sk FFTs above) */
 #if defined(ELPH_OMP_PARALLEL_BUILD)
-#pragma omp parallel for num_threads(nfft_plans) schedule(dynamic)
-#endif
-        for (ND_int isb = 0; isb < nspin * nbnds; ++isb)
+        if (nfft_plans > 1)
         {
-            const ND_int is = isb / nbnds;
-            const ND_int ibnd = isb % nbnds;
-            struct ELPH_fft_plan* fft_plan_t =
-                fft_plans + (nfft_plans > 1 ? band_fft_thread_id() : 0);
-
-            ELPH_cmplx* psi_r_spin = wfcSk_r + is * nbnds * nspinor * nfft_loc;
-            ELPH_cmplx* dV_r = dv_nu + nfft_loc * is;
-            // only in nspin = 2 case, nmag represent nspin dimension
-
-            ELPH_cmplx* dV_psiG_ptr =
-                dVpsiG + is * nbnds * nspinor * npwkq + ibnd * nspinor * npwkq;
-
-            fft_convolution3D(fft_plan_t, nspinor, nmag, dV_r,
-                              psi_r_spin + ibnd * nspinor * nfft_loc,
-                              dV_psiG_ptr, false);
+#pragma omp parallel for num_threads(nfft_plans) schedule(dynamic)
+            for (ND_int isb = 0; isb < nspin * nbnds; ++isb)
+            {
+                dVpsi_set(fft_plans + omp_get_thread_num(), isb, nbnds, nspinor,
+                          nmag, nfft_loc, npwkq, wfcSk_r, dv_nu, dVpsiG);
+            }
+        }
+        else
+#endif
+        {
+            for (ND_int isb = 0; isb < nspin * nbnds; ++isb)
+            {
+                dVpsi_set(fft_plans, isb, nbnds, nspinor, nmag, nfft_loc, npwkq,
+                          wfcSk_r, dv_nu, dVpsiG);
+            }
         }
 
         for (ND_int is = 0; is < nspin; ++is)
