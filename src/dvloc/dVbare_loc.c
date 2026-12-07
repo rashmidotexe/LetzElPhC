@@ -219,8 +219,8 @@ void dVlocq(const ELPH_float* qpt, struct Lattice* lattice,
 
     struct ELPH_fft_plan fft_plan;
 
-    wfc_plan(&fft_plan, size_G_vecs, lattice->nfftz_loc, G_vecs_xy, gvecs,
-             lattice->fft_dims, FFTW_MEASURE, commK);
+    wfc_plan_nthreads(&fft_plan, size_G_vecs, lattice->nfftz_loc, G_vecs_xy,
+                      gvecs, lattice->fft_dims, FFTW_MEASURE, commK, 1);
 
     invfft3D(&fft_plan, nmodes, VlocG, Vlocr, false);
 

@@ -406,10 +406,10 @@ void electronic_reps(const struct WFC* wfcs, const struct Lattice* lattice,
             for (ND_int ispinor = 0; ispinor < lattice->nspinor; ++ispinor)
             {
                 // gather the wfc on root process
-                mpi_error = MPI_Gatherv(wfc_k2_tmp + ispinor * npw_k2_loc,
-                                        npw_k2_loc, ELPH_MPI_cmplx, wfc_k2_root,
-                                        counts2, disp2, ELPH_MPI_cmplx, 0,
-                                        Comm->commK);
+                mpi_error =
+                    MPI_Gatherv(wfc_k2_tmp + ispinor * npw_k2_loc, npw_k2_loc,
+                                ELPH_MPI_cmplx, wfc_k2_root, counts2, disp2,
+                                ELPH_MPI_cmplx, 0, Comm->commK);
                 MPI_error_msg(mpi_error);
 
                 if (Comm->commK_rank == 0)
@@ -431,10 +431,10 @@ void electronic_reps(const struct WFC* wfcs, const struct Lattice* lattice,
                     }
                 }
                 // scatter back the wfc to each process
-                mpi_error = MPI_Scatterv(
-                    wfc_k2_sort_root, counts, disp, ELPH_MPI_cmplx,
-                    wfc_S2k2_tmp + ispinor * npw_k1_loc, npw_k1_loc,
-                    ELPH_MPI_cmplx, 0, Comm->commK);
+                mpi_error =
+                    MPI_Scatterv(wfc_k2_sort_root, counts, disp, ELPH_MPI_cmplx,
+                                 wfc_S2k2_tmp + ispinor * npw_k1_loc,
+                                 npw_k1_loc, ELPH_MPI_cmplx, 0, Comm->commK);
                 MPI_error_msg(mpi_error);
             }
 

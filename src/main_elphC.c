@@ -11,7 +11,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "common/error.h"
 #include "fft/fft.h"
+
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+#include <omp.h>
+#endif
 
 int main(int argc, char* argv[])
 {
@@ -22,8 +27,12 @@ int main(int argc, char* argv[])
     // thread count set with fftw_fun(plan_with_nthreads) (see fft/planner.c)
     if (!fftw_fun(init_threads)())
     {
-        fprintf(stderr, "Warning: FFTW thread initialization failed.\n");
+        error_msg("FFTW thread initialization failed.");
     }
+    // The band loops run the FFT routines inside an OpenMP parallel region.
+    // Their own OpenMP loops must then run on one thread, so do not allow
+    // nested parallelism (it would start nthreads^2 threads).
+    omp_set_max_active_levels(1);
 #else
     MPI_Init(&argc, &argv);
 #endif

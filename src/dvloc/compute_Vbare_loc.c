@@ -19,15 +19,19 @@
 /* With one cpu per k-pool the FFTs need no MPI, so each OpenMP thread can
  * transform whole bands with its own (single threaded) FFT plan. Otherwise
  * one plan is used and the threading happens inside the FFT routines. */
-static int band_fft_nthreads(const struct ELPH_MPI_Comms* Comm)
+static int band_fft_nthreads(const struct ELPH_MPI_Comms* Comm,
+                             const ND_int nsets)
 {
 #if defined(ELPH_OMP_PARALLEL_BUILD)
     if (Comm->commK_size == 1)
     {
-        return omp_get_max_threads();
+        // no use for more plans (memory) than (spin, band) sets
+        ND_int nthreads = omp_get_max_threads();
+        return (int)(nthreads < nsets ? nthreads : nsets);
     }
 #else
     (void)Comm;
+    (void)nsets;
 #endif
     return 1;
 }
@@ -41,11 +45,10 @@ static inline int band_fft_thread_id(void)
 #endif
 }
 
-static void band_fft_plans_create(struct ELPH_fft_plan* plans,
-                                  const int nplans, const ND_int ngvecs_loc,
-                                  const ND_int nzloc, const ND_int nGxyloc,
-                                  const int* gvecs, const ND_int* fft_dims,
-                                  MPI_Comm comm)
+static void band_fft_plans_create(struct ELPH_fft_plan* plans, const int nplans,
+                                  const ND_int ngvecs_loc, const ND_int nzloc,
+                                  const ND_int nGxyloc, const int* gvecs,
+                                  const ND_int* fft_dims, MPI_Comm comm)
 {
     if (nplans == 1)
     {
@@ -267,7 +270,7 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
         malloc(sizeof(ELPH_cmplx) * nspin * nbnds * nspinor * nfft_loc);
     CHECK_ALLOC(wfcSk_r);
 
-    const int nfft_plans = band_fft_nthreads(Comm);
+    const int nfft_plans = band_fft_nthreads(Comm, nspin * nbnds);
     struct ELPH_fft_plan* fft_plans =
         malloc(sizeof(struct ELPH_fft_plan) * nfft_plans);
     CHECK_ALLOC(fft_plans);
@@ -374,8 +377,8 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
             ELPH_cmplx* dV_r = dv_nu + nfft_loc * is;
             // only in nspin = 2 case, nmag represent nspin dimension
 
-            ELPH_cmplx* dV_psiG_ptr = dVpsiG + is * nbnds * nspinor * npwkq +
-                                      ibnd * nspinor * npwkq;
+            ELPH_cmplx* dV_psiG_ptr =
+                dVpsiG + is * nbnds * nspinor * npwkq + ibnd * nspinor * npwkq;
 
             fft_convolution3D(fft_plan_t, nspinor, nmag, dV_r,
                               psi_r_spin + ibnd * nspinor * nfft_loc,
@@ -384,7 +387,6 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
 
         for (ND_int is = 0; is < nspin; ++is)
         {
-
             // Compute the sandwich
             char blas_char = 'C';
             if (timerevkq)

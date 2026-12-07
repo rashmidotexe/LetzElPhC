@@ -239,8 +239,7 @@ static ELPH_float factorial(ND_int n)
                                              87178291200.0,
                                              1307674368000.0,
                                              20922789888000.0};
-    const ND_int ntable =
-        sizeof(factorial_table) / sizeof(factorial_table[0]);
+    const ND_int ntable = sizeof(factorial_table) / sizeof(factorial_table[0]);
     if (n < ntable)
     {
         return factorial_table[n];
