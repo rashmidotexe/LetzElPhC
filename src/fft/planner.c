@@ -28,6 +28,19 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
               const ND_int nzloc, const ND_int nGxyloc, const int* gvecs,
               const ND_int* fft_dims, unsigned fft_flags, MPI_Comm comm)
 {
+    wfc_plan_nthreads(plan, ngvecs_loc, nzloc, nGxyloc, gvecs, fft_dims,
+                      fft_flags, comm, ELPH_FFTW_MAX_THREADS);
+}
+
+void wfc_plan_nthreads(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
+                       const ND_int nzloc, const ND_int nGxyloc,
+                       const int* gvecs, const ND_int* fft_dims,
+                       unsigned fft_flags, MPI_Comm comm, int nthreads)
+{
+    if (nthreads < 1)
+    {
+        nthreads = 1;
+    }
     int ncpus, mpi_error;
 
     mpi_error = MPI_Comm_size(comm, &ncpus);
@@ -69,6 +82,7 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
            size_fft_data * sizeof(ELPH_cmplx));  // 0 the buffer
 
     plan->comm = comm;
+    plan->comm_size = ncpus;
     plan->gvecs = gvecs;
     plan->nGxyloc = nGxyloc;
     plan->ngvecs_loc = ngvecs_loc;
@@ -237,7 +251,7 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
         plan->fplan_x + 4 * plan->align_len;  // (naligment plans) for x
 
     // x and z ffts are single large batched transforms -> threaded plans
-    ELPH_FFTW_SET_NTHREADS(ELPH_FFTW_MAX_THREADS);
+    ELPH_FFTW_SET_NTHREADS(nthreads);
 
     // i) create forward plan and bwd plan along X
     for (ND_int i = 0; i < plan->align_len; ++i)
@@ -300,7 +314,7 @@ void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
         }
     }
 
-    ELPH_FFTW_SET_NTHREADS(ELPH_FFTW_MAX_THREADS);
+    ELPH_FFTW_SET_NTHREADS(nthreads);
 
     // iii) create a single z plan.
     // forward plan->

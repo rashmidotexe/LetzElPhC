@@ -12,6 +12,65 @@
 #include "fft/fft.h"
 #include "wfc/wfc.h"
 
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+#include <omp.h>
+#endif
+
+/* With one cpu per k-pool the FFTs need no MPI, so each OpenMP thread can
+ * transform whole bands with its own (single threaded) FFT plan. Otherwise
+ * one plan is used and the threading happens inside the FFT routines. */
+static int band_fft_nthreads(const struct ELPH_MPI_Comms* Comm)
+{
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+    if (Comm->commK_size == 1)
+    {
+        return omp_get_max_threads();
+    }
+#else
+    (void)Comm;
+#endif
+    return 1;
+}
+
+static inline int band_fft_thread_id(void)
+{
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+
+static void band_fft_plans_create(struct ELPH_fft_plan* plans,
+                                  const int nplans, const ND_int ngvecs_loc,
+                                  const ND_int nzloc, const ND_int nGxyloc,
+                                  const int* gvecs, const ND_int* fft_dims,
+                                  MPI_Comm comm)
+{
+    if (nplans == 1)
+    {
+        wfc_plan(plans, ngvecs_loc, nzloc, nGxyloc, gvecs, fft_dims,
+                 FFTW_MEASURE, comm);
+        return;
+    }
+    // FFTW planning is not thread safe, so plans are created serially.
+    // All plans after the first one reuse FFTW wisdom.
+    for (int i = 0; i < nplans; ++i)
+    {
+        wfc_plan_nthreads(plans + i, ngvecs_loc, nzloc, nGxyloc, gvecs,
+                          fft_dims, FFTW_MEASURE, comm, 1);
+    }
+}
+
+static void band_fft_plans_destroy(struct ELPH_fft_plan* plans,
+                                   const int nplans)
+{
+    for (int i = 0; i < nplans; ++i)
+    {
+        wfc_destroy_plan(plans + i);
+    }
+}
+
 /* Compute the electron phonon matrix elements i.e sandwich for Local part of KS
  * potential */
 void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
@@ -208,11 +267,14 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
         malloc(sizeof(ELPH_cmplx) * nspin * nbnds * nspinor * nfft_loc);
     CHECK_ALLOC(wfcSk_r);
 
-    struct ELPH_fft_plan fft_plan;
+    const int nfft_plans = band_fft_nthreads(Comm);
+    struct ELPH_fft_plan* fft_plans =
+        malloc(sizeof(struct ELPH_fft_plan) * nfft_plans);
+    CHECK_ALLOC(fft_plans);
 
-    // create plan for Sk
-    wfc_plan(&fft_plan, npwk, lattice->nfftz_loc, nGxySk, gvecSGk,
-             lattice->fft_dims, FFTW_MEASURE, Comm->commK);
+    // create plan(s) for Sk
+    band_fft_plans_create(fft_plans, nfft_plans, npwk, lattice->nfftz_loc,
+                          nGxySk, gvecSGk, lattice->fft_dims, Comm->commK);
 
     for (ND_int ipw = 0; ipw < (3 * npwk); ++ipw)
     {
@@ -220,8 +282,13 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
     }
 
     /* FFT Sk wave function to get it in real space */
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+#pragma omp parallel for num_threads(nfft_plans) schedule(dynamic)
+#endif
     for (ND_int iset = 0; iset < (nspin * nbnds); ++iset)
     {
+        struct ELPH_fft_plan* fft_plan_t =
+            fft_plans + (nfft_plans > 1 ? band_fft_thread_id() : 0);
         // rotate spinor wfc
         ELPH_cmplx* wfcSk_tmp = wfcSk + iset * nspinor * npwk;
         su2rotate(nspinor, npwk, 1, su2k, wfcSk_tmp);
@@ -234,21 +301,21 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
 
         // conjugate (only incase of timerevk is true) and then perform inverse
         // FFT.
-        invfft3D(&fft_plan, nspinor, wfcSk_tmp, wfcSkr_tmp, timerevk);
+        invfft3D(fft_plan_t, nspinor, wfcSk_tmp, wfcSkr_tmp, timerevk);
         // Note that incase of time reversal symmetry,
         // inverse fft of the conjugate of input is performed.
         // Inputs are never altered in invfft3D function !
     }
 
     // free some buffers
-    wfc_destroy_plan(&fft_plan);
+    band_fft_plans_destroy(fft_plans, nfft_plans);
     free(gvecSGk);
     free(wfcSk);
     free(gvecs_float_tmp);
 
-    // create plan for dvSpi
-    wfc_plan(&fft_plan, npwkq, lattice->nfftz_loc, nGxySkq, gvecSGkq,
-             lattice->fft_dims, FFTW_MEASURE, Comm->commK);
+    // create plan(s) for dvSpi
+    band_fft_plans_create(fft_plans, nfft_plans, npwkq, lattice->nfftz_loc,
+                          nGxySkq, gvecSGkq, lattice->fft_dims, Comm->commK);
 
     ELPH_cmplx* dVpsiG =
         malloc(sizeof(ELPH_cmplx) * nspin * nbnds * nspinor * npwkq);
@@ -290,23 +357,33 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
         */
         ELPH_cmplx* dv_nu = dVlocr + nmag * nfft_loc * iv;
         // (nmodes, nmag, nfft_loc)
-        for (ND_int is = 0; is < nspin; ++is)
+
+        /* compute the convolution FFT(dV(r)*psi(r)) for all spins and bands.
+        Each (spin, band) writes its own slice of dVpsiG */
+#if defined(ELPH_OMP_PARALLEL_BUILD)
+#pragma omp parallel for num_threads(nfft_plans) schedule(dynamic)
+#endif
+        for (ND_int isb = 0; isb < nspin * nbnds; ++isb)
         {
+            const ND_int is = isb / nbnds;
+            const ND_int ibnd = isb % nbnds;
+            struct ELPH_fft_plan* fft_plan_t =
+                fft_plans + (nfft_plans > 1 ? band_fft_thread_id() : 0);
+
             ELPH_cmplx* psi_r_spin = wfcSk_r + is * nbnds * nspinor * nfft_loc;
             ELPH_cmplx* dV_r = dv_nu + nfft_loc * is;
             // only in nspin = 2 case, nmag represent nspin dimension
 
-            for (ND_int ibnd = 0; ibnd < nbnds; ++ibnd)
-            {
-                /* compute the convolution FFT(dV(r)*psi(r))*/
-                ELPH_cmplx* dV_psiG_ptr = dVpsiG +
-                                          is * nbnds * nspinor * npwkq +
-                                          ibnd * nspinor * npwkq;
+            ELPH_cmplx* dV_psiG_ptr = dVpsiG + is * nbnds * nspinor * npwkq +
+                                      ibnd * nspinor * npwkq;
 
-                fft_convolution3D(&fft_plan, nspinor, nmag, dV_r,
-                                  psi_r_spin + ibnd * nspinor * nfft_loc,
-                                  dV_psiG_ptr, false);
-            }
+            fft_convolution3D(fft_plan_t, nspinor, nmag, dV_r,
+                              psi_r_spin + ibnd * nspinor * nfft_loc,
+                              dV_psiG_ptr, false);
+        }
+
+        for (ND_int is = 0; is < nspin; ++is)
+        {
 
             // Compute the sandwich
             char blas_char = 'C';
@@ -342,7 +419,8 @@ void elphLocal(const ELPH_float* qpt, struct WFC* wfcs, struct Lattice* lattice,
     }
     // Free stuff
     free(elph_kq_mn);
-    wfc_destroy_plan(&fft_plan);
+    band_fft_plans_destroy(fft_plans, nfft_plans);
+    free(fft_plans);
     free(dVpsiG);
     free(wfcSk_r);
 

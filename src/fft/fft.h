@@ -74,6 +74,8 @@ struct ELPH_fft_plan
     fftw_generic_plan* cplan_x;  // (naligment plans) for x
 
     MPI_Comm comm;  // comm
+    int comm_size;  // size of comm. With 1 cpu the transposes need no MPI,
+                    // so the FFT routines can be called from OpenMP threads
 };
 
 /* align.c */
@@ -84,6 +86,14 @@ ND_int alignment_len(void);
 void wfc_plan(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
               const ND_int nzloc, const ND_int nGxyloc, const int* gvecs,
               const ND_int* fft_dims, unsigned fft_flags, MPI_Comm comm);
+
+/* same as wfc_plan, but the FFTW plans use nthreads threads (wfc_plan uses
+ * all OpenMP threads). Use nthreads = 1 for plans that are executed from
+ * inside an OpenMP parallel region. Must be called from the master thread. */
+void wfc_plan_nthreads(struct ELPH_fft_plan* plan, const ND_int ngvecs_loc,
+                       const ND_int nzloc, const ND_int nGxyloc,
+                       const int* gvecs, const ND_int* fft_dims,
+                       unsigned fft_flags, MPI_Comm comm, int nthreads);
 
 void wfc_destroy_plan(struct ELPH_fft_plan* plan);
 
