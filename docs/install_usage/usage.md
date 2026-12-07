@@ -160,6 +160,20 @@ graph TD
     KPool2_3 --> PW6["Plane Wave Dist."]
 ```
 
+#### OpenMP threads
+
+If LetzElPhC is compiled with OpenMP (see the installation page), each MPI process can also use several threads. Set the number of threads per process with `OMP_NUM_THREADS`, for example 2 MPI processes with 4 threads each:
+
+```bash
+export OMP_NUM_THREADS=4
+mpirun -n 2 lelphc -F elph.in
+```
+
+*   The threads speed up the FFTs, the local and non-local parts of the electron-phonon matrix elements and the symmetry representation matrices (`Dmats`).
+*   The largest gain from threads comes when each k-pool has **one** MPI process (i.e. `nkpool * nqpool` equals the number of MPI processes). In this case no communication is needed inside a k-pool, and the threads work on different bands at the same time. With more than one process per k-pool, the threads are used inside each FFT instead.
+*   In the one-process-per-k-pool case, every thread keeps its own FFT work buffers (about two complex arrays of the size of the FFT grid), so memory grows with the number of threads.
+*   Do not enable nested OpenMP parallelism (e.g. `OMP_MAX_ACTIVE_LEVELS > 1`), as this oversubscribes the cores.
+
 ### 2.4 Yambopy Workflow (Automated)
 
 **Yambopy** can be conveniently used to call LetzElPhC and generate NetCDF databases that can be directly fed into the Yambo code. This automates the preprocessing and execution steps.

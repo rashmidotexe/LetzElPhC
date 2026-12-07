@@ -50,9 +50,15 @@ LD_FLAGS            :=
 # To enable multi-threading via OpenMP (recommended for performance):
 # 1. Uncomment OPENMP_FLAGS line to define the macro.
 # 2. Add the OpenMP compiler flag (e.g., -fopenmp for GCC, -qopenmp for Intel) to both CFLAGS and LD_FLAGS.
+# 3. Link the threaded FFTW library that matches the precision
+#    (-lfftw3f_omp for the default single precision build, -lfftw3_omp for
+#    double precision), see FFTW3_LIB below. OpenMP builds use FFTW's threads.
 # OPENMP_FLAGS   	:= -DELPH_OMP_PARALLEL_BUILD
 # CFLAGS            += -fopenmp 
 # LD_FLAGS          += -fopenmp 
+# On macOS with Apple clang, use Homebrew's libomp instead of -fopenmp:
+# CFLAGS            += -Xpreprocessor -fopenmp -I/opt/homebrew/opt/libomp/include
+# LD_FLAGS          += -L/opt/homebrew/opt/libomp/lib -lomp
 
 # **** DOUBLE PRECISION BUILD (Optional) ***
 # By default, LetzElPhC runs in single precision to save memory.
@@ -62,7 +68,7 @@ LD_FLAGS            :=
 
 # FFTW3 include and libs
 FFTW_INC 	        :=  -I/opt/homebrew/include
-FFTW3_LIB           :=  -L/opt/homebrew/lib -lfftw3_threads -lfftw3f -lfftw3f_omp -lfftw3_omp -lfftw3
+FFTW3_LIB           :=  -L/opt/homebrew/lib -lfftw3f_omp -lfftw3_omp -lfftw3f -lfftw3
 # Note: If compiling in single precision (default), link against the single precision FFTW libraries (often suffixed with 'f', e.g., -lfftw3f).
 # If compiling in double precision, link against the standard double precision FFTW libraries (e.g., -lfftw3).
 

@@ -17,8 +17,9 @@ OPENMP_FLAGS   	    := -DELPH_OMP_PARALLEL_BUILD
 
 
 FFTW_INC 	        :=  -I${FFTW3_DIR}/include
-FFTW3_LIB           :=  -L${FFTW3_DIR}/lib -lfftw3_threads -lfftw3f -lfftw3f_omp -lfftw3_omp -lfftw3
-## you can remove -lfftw3_threads -lfftw3f_omp -lfftw3_omp if you donot 
+FFTW3_LIB           :=  -L${FFTW3_DIR}/lib -lfftw3f_omp -lfftw3_omp -lfftw3f -lfftw3
+## the OpenMP FFTW libraries must come before -lfftw3f/-lfftw3 when linking
+## static libraries. You can remove -lfftw3f_omp -lfftw3_omp if you donot 
 ## want to build with openmp support
 ## refer https://www.fftw.org/fftw3_doc/Precision.html
 
